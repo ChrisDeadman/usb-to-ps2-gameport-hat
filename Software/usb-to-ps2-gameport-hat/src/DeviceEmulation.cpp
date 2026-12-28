@@ -281,7 +281,7 @@ void keyboard_emulate_mouse(VirtualMouse* const mouse,
     btn_mapping_idx >>= 1;
 
     if ((axis_mapping_idx >= NUM_KB_EMU_AXIS_MAPPINGS) &&
-        (btn_mapping_idx < NUM_KB_EMU_BTN_MAPPINGS)) {
+        (btn_mapping_idx < MouseState::NUM_BUTTONS)) {
       // MAKE
       if (kb_action.type == KbActionMake) {
         if (new_mouse_state.buttons[btn_mapping_idx] < 1) {
