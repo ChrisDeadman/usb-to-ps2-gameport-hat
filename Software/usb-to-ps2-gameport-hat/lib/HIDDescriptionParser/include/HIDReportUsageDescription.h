@@ -4,14 +4,17 @@
 #include <Arduino.h>
 
 struct HIDReportUsageDescription {
-  uint8_t usagePage;
-  uint8_t usage;
+  uint8_t reportId;           // 0 if device does not use report IDs
+  uint16_t applicationPage;   // usage page of the application collection
+  uint16_t applicationUsage;  // usage of the application collection
+  uint16_t usagePage;
+  uint16_t usage;
   int32_t logicalMinimum;
   int32_t logicalMaximum;
   uint16_t physicalMinimum;
   uint16_t physicalMaximum;
-  uint8_t usageMinimum;
-  uint8_t usageMaximum;
+  uint16_t usageMinimum;
+  uint16_t usageMaximum;
   uint8_t reportSize;
   uint8_t reportCount;
   uint8_t placeholder;
