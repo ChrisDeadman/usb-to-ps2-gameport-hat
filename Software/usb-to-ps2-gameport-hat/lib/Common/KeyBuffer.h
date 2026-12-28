@@ -5,11 +5,14 @@
 #include "KeyboardAction.h"
 #include "KeyboardCodes.h"
 
-#define KEYBOARD_KRO 3
+// number of keys in a USB boot protocol report
+#define KEYBOARD_KRO 6
+// make/break actions waiting to be sent
+#define KEY_BUFFER_SIZE 32
 
 class KeyBuffer {
  private:
-  CircularBuffer<KeyboardAction, KEYBOARD_KRO> buffer;
+  CircularBuffer<KeyboardAction, KEY_BUFFER_SIZE> buffer;
 
  public:
   /**

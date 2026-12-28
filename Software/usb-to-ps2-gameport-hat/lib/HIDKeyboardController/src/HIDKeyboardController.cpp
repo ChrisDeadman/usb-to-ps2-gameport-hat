@@ -336,6 +336,12 @@ void HIDKeyboardController::Parse(HID * /* hid */, uint32_t /* is_rpt_id */, uin
     }
   }
 
+  // Too many keys pressed (ErrorRollOver): the report does not contain the
+  // actual keys, so keep the previous state until the next valid report.
+  if ((len > 2) && (buf[2] == 0x01)) {
+    return;
+  }
+
   // handle keys
   for (uint32_t i = 0; i < KEYBOARD_KRO; i++) {
     bool down = (len > 2 + i) && (buf[2 + i] > 0);
@@ -349,7 +355,7 @@ void HIDKeyboardController::Parse(HID * /* hid */, uint32_t /* is_rpt_id */, uin
     if (down) {
       KeyboardCodes key = keycode_table[buf[2 + i]];
       // handle Pause / Break
-      if ((key == Pause) && (modifier_state | (ModLeftCtrl | ModRightCtrl))) {
+      if ((key == Pause) && (modifier_state & (ModLeftCtrl | ModRightCtrl))) {
         key = Break;
       }
       // enqueue MAKE
