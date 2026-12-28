@@ -28,7 +28,7 @@ void HIDJoystickController::Parse(HID * /* hid */, uint32_t /* is_rpt_id */, uin
 
   memset(state.axes, JOY_AXIS_CENTER, HIDJoystickControllerState::NUM_AXES);
   memset(state.buttons, 0, HIDJoystickControllerState::NUM_BUTTONS);
-  memset(state.hats, 0, HIDJoystickControllerState::NUM_HATS);
+  memset(state.hats, JOY_HAT_CENTER, HIDJoystickControllerState::NUM_HATS);
 
   uint8_t axisIdx = 0;
   uint8_t buttonIdx = 0;
@@ -38,6 +38,9 @@ void HIDJoystickController::Parse(HID * /* hid */, uint32_t /* is_rpt_id */, uin
   uint8_t bitIdx = 0;
 
   for (uint8_t idx = 0; idx < hidParser.getUsageDescriptionCount(); idx++) {
+    // report is shorter than expected
+    if (bufIdx >= len) break;
+
     HIDReportUsageDescription const *const desc = hidParser.getUsageDescription(idx);
 
     // axes

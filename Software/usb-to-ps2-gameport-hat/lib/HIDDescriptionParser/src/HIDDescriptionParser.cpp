@@ -8,7 +8,7 @@ uint8_t HIDDescriptionParser::getUsageDescriptionCount() {
 
 HIDReportUsageDescription const *const HIDDescriptionParser::getUsageDescription(
     uint8_t idx) {
-  return &usageDescriptions[idx % usageDescriptionCount];
+  return &usageDescriptions[idx % MAX_USAGE_DESCRIPTIONS];
 }
 
 static uint8_t scale_value(uint16_t value,
@@ -20,10 +20,11 @@ uint32_t HIDDescriptionParser::parseHidDataBlock(
     uint32_t outputSize) {
   uint32_t outputLen = 0;
 
-  // in case of placeholder -> ignore incomplete byte
+  // in case of placeholder -> skip all of its bits
   if (description->placeholder) {
-    *bitIdx = 0;
-    *inputIdx = (*inputIdx) + 1;
+    uint32_t bits = *bitIdx + (uint32_t)description->reportSize * description->reportCount;
+    *inputIdx = (*inputIdx) + (bits >> 3);
+    *bitIdx = bits & 0x7;
     return 0;
   }
 
@@ -45,7 +46,10 @@ uint32_t HIDDescriptionParser::parseHidDataBlock(
       if (description->usage != 0x39) { /* do not scale HATs */
         output[outputLen] = scale_value(curValue, description);
       } else {
-        output[outputLen] = min(curValue, 0xFF);
+        // 0xFF if not pressed
+        int32_t direction = (int32_t)curValue - description->logicalMinimum;
+        bool pressed = (direction >= 0) && ((int32_t)curValue <= description->logicalMaximum);
+        output[outputLen] = pressed ? min(direction, 0xFF) : 0xFF;
       }
       ++outputLen;
     }
@@ -58,7 +62,7 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
                                                      uint8_t endpoint) {
   static const uint16_t BUFFER_SIZE = 128;
   uint8_t receiveBuffer[BUFFER_SIZE];
-  uint8_t hidRepDescBuffer[BUFFER_SIZE];
+  uint8_t hidRepDescBuffer[BUFFER_SIZE + 1];  // items can be 3 bytes
   uint8_t rcode;
 
   // reset usage descriptors
@@ -83,7 +87,10 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
   USBTRACE2("bNumConfigurations=", devDesc->bNumConfigurations);
   USBTRACE("\r\n");
 
-  for (uint8_t configIdx = 0; configIdx < devDesc->bNumConfigurations; configIdx++) {
+  // NOTE: receiveBuffer is reused below
+  uint8_t numConfigurations = devDesc->bNumConfigurations;
+
+  for (uint8_t configIdx = 0; configIdx < numConfigurations; configIdx++) {
     rcode =
         usb->getConfDescr(address, endpoint, sizeof(USB_CONFIGURATION_DESCRIPTOR),
                           configIdx, (uint8_t *)receiveBuffer);
@@ -114,6 +121,7 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
     while ((bufferIdx + 2) < totalLength) {
       uint8_t descLen = receiveBuffer[bufferIdx];
       uint8_t descType = receiveBuffer[bufferIdx + 1];
+      if (descLen < 2) break;                          // invalid descriptor
       if ((bufferIdx + descLen) > totalLength) break;  // not enough memory
 
       switch (descType) {
@@ -184,15 +192,15 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
             // Parse HID Report Descriptor
             uint8_t usagePage = 0;
             uint8_t usage = 0;
-            uint16_t logicalMinimum = 0;
-            uint16_t logicalMaximum = 0;
+            int32_t logicalMinimum = 0;
+            int32_t logicalMaximum = 0;
             uint16_t physicalMinimum = 0;
             uint16_t physicalMaximum = 0;
             uint8_t usageMinimum = 0;
             uint8_t usageMaximum = 0;
             uint8_t reportSize = 0;
             uint8_t reportCount = 1;
-            for (uint16_t idx = 0; idx < responseLen; idx += 2) {
+            for (uint16_t idx = 0; (idx + 1) < responseLen; idx += 2) {
               uint8_t key = hidRepDescBuffer[idx];
               uint8_t value = hidRepDescBuffer[idx + 1];
               switch (key) {
@@ -205,11 +213,11 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
                   break;
                 }
                 case 0x15: {  // logical minimum
-                  logicalMinimum = value;
+                  logicalMinimum = (int8_t)value;
                   break;
                 }
                 case 0x16: {  // 3-byte version
-                  logicalMinimum = value | (hidRepDescBuffer[idx + 2] << 8);
+                  logicalMinimum = (int16_t)(value | (hidRepDescBuffer[idx + 2] << 8));
                   idx++;
                   break;
                 }
@@ -271,6 +279,13 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
                   USBTRACE2("placeholder=", value & 1);
                   USBTRACE("\r\n");
 
+                  // maximum is only signed if minimum is negative
+                  if (logicalMinimum < 0) {
+                    if ((logicalMaximum > INT8_MAX) && (reportSize <= 8)) {
+                      logicalMaximum = (int8_t)logicalMaximum;
+                    }
+                  }
+
                   if (usageDescriptionCount < MAX_USAGE_DESCRIPTIONS) {
                     usageDescriptions[usageDescriptionCount].usagePage = usagePage;
                     usageDescriptions[usageDescriptionCount].usage = usage;
@@ -318,20 +333,30 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
 
 static uint8_t scale_value(uint16_t value,
                            HIDReportUsageDescription const *const description) {
-  uint16_t logicalMinimum = description->logicalMinimum;
-  uint16_t logicalMaximum = description->logicalMaximum;
+  int32_t logicalMinimum = description->logicalMinimum;
+  int32_t logicalMaximum = description->logicalMaximum;
+  int32_t signedValue = value;
   uint32_t scaleFactor;
   uint32_t scaledValue;
 
-  if (logicalMaximum >= logicalMinimum) {
-    scaleFactor = (logicalMaximum - logicalMinimum) + 1;
-    value = value - logicalMinimum;
-  } else {
-    value = logicalMinimum - value;
-    scaleFactor = (logicalMinimum - logicalMaximum) + 1;
+  // no usable range -> use all bits
+  if (logicalMaximum <= logicalMinimum) {
+    logicalMinimum = 0;
+    logicalMaximum = (description->reportSize < 16) ? (1L << description->reportSize) - 1 : UINT16_MAX;
   }
 
-  scaledValue = (((uint32_t)value * UINT8_MAX) + (scaleFactor >> 1)) / scaleFactor;
+  // sign-extend value if range is signed
+  if ((logicalMinimum < 0) && (description->reportSize > 0) && (description->reportSize <= 16) &&
+      (value & (1UL << (description->reportSize - 1)))) {
+    signedValue -= (1L << description->reportSize);
+  }
+
+  if (signedValue < logicalMinimum) signedValue = logicalMinimum;
+  if (signedValue > logicalMaximum) signedValue = logicalMaximum;
+
+  scaleFactor = (logicalMaximum - logicalMinimum) + 1;
+  scaledValue = (((uint32_t)(signedValue - logicalMinimum) * UINT8_MAX) + (scaleFactor >> 1)) /
+                scaleFactor;
 
   return (uint8_t)scaledValue;
 }

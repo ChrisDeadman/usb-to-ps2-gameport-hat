@@ -6,8 +6,8 @@
 struct HIDReportUsageDescription {
   uint8_t usagePage;
   uint8_t usage;
-  uint16_t logicalMinimum;
-  uint16_t logicalMaximum;
+  int32_t logicalMinimum;
+  int32_t logicalMaximum;
   uint16_t physicalMinimum;
   uint16_t physicalMaximum;
   uint8_t usageMinimum;
