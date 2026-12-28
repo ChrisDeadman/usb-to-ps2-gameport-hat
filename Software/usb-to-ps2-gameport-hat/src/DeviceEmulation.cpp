@@ -14,6 +14,14 @@
 
 static KeyBuffer tmp_key_buffer;
 
+// keys which are currently held down (one bit for each entry of the KB_EMU mappings)
+static uint32_t held_axis_keys = 0;
+static uint32_t held_btn_keys = 0;
+
+static void update_held_keys(uint32_t* const held_keys, uint8_t key_idx, bool key_down);
+static bool is_held(uint32_t held_keys, uint8_t mapping_idx);
+static int8_t get_held_direction(uint8_t mapping_idx, bool key_down);
+
 static void sync_kb_emu_keys(VirtualKeyboard* const keyboard, KeyboardCodes code, bool key_down);
 
 void joy_emulate_keyboard(VirtualKeyboard* const keyboard,
@@ -111,22 +119,18 @@ void keyboard_emulate_joy(VirtualJoystick* const joystick, VirtualKeyboard* cons
         break;
       }
     }
+    update_held_keys(&held_axis_keys, axis_mapping_idx, kb_action.type == KbActionMake);
     axis_mapping_idx >>= 1;
 
     if (axis_mapping_idx < NUM_KB_EMU_AXIS_MAPPINGS) {
-      // MAKE
-      if (kb_action.type == KbActionMake) {
-        if (!JOY_AXIS_TEST(new_joy_state.axes[axis_mapping_idx >> 1], axis_mapping_idx % 2)) {
-          JOY_AXIS_SET(new_joy_state.axes[axis_mapping_idx >> 1], axis_mapping_idx % 2);
-          new_joy_state.changed = true;
-        }
+      uint8_t axis = JOY_AXIS_CENTER;
+      int8_t direction = get_held_direction(axis_mapping_idx, kb_action.type == KbActionMake);
+      if (direction != 0) {
+        JOY_AXIS_SET(axis, direction > 0);
       }
-      // BREAK
-      else {
-        if (new_joy_state.axes[axis_mapping_idx >> 1] != JOY_AXIS_CENTER) {
-          new_joy_state.axes[axis_mapping_idx >> 1] = JOY_AXIS_CENTER;
-          new_joy_state.changed = true;
-        }
+      if (new_joy_state.axes[axis_mapping_idx >> 1] != axis) {
+        new_joy_state.axes[axis_mapping_idx >> 1] = axis;
+        new_joy_state.changed = true;
       }
     }
 
@@ -139,6 +143,7 @@ void keyboard_emulate_joy(VirtualJoystick* const joystick, VirtualKeyboard* cons
         break;
       }
     }
+    update_held_keys(&held_btn_keys, btn_mapping_idx, kb_action.type == KbActionMake);
     btn_mapping_idx >>= 1;
 
     if ((axis_mapping_idx >= NUM_KB_EMU_AXIS_MAPPINGS) &&
@@ -152,7 +157,8 @@ void keyboard_emulate_joy(VirtualJoystick* const joystick, VirtualKeyboard* cons
       }
       // BREAK
       else {
-        if (new_joy_state.buttons[btn_mapping_idx] != 0) {
+        if ((new_joy_state.buttons[btn_mapping_idx] != 0) &&
+            !is_held(held_btn_keys, btn_mapping_idx)) {
           new_joy_state.buttons[btn_mapping_idx] = 0;
           new_joy_state.changed = true;
         }
@@ -196,75 +202,23 @@ void keyboard_emulate_mouse(VirtualMouse* const mouse,
         break;
       }
     }
+    update_held_keys(&held_axis_keys, axis_mapping_idx, kb_action.type == KbActionMake);
     axis_mapping_idx >>= 1;
 
-    // MAKE
-    if (kb_action.type == KbActionMake) {
-      switch (axis_mapping_idx) {
-        case 0:  // Left
-          new_mouse_state.d_x = -(1 << mouse_emu_speed);
+    if (axis_mapping_idx < 8) {
+      int8_t direction = get_held_direction(axis_mapping_idx, kb_action.type == KbActionMake);
+      switch (axis_mapping_idx >> 1) {
+        case 0:  // Left / Right
+          new_mouse_state.d_x = direction * (1 << mouse_emu_speed);
           new_mouse_state.changed = true;
           break;
-        case 1:  // Right
-          new_mouse_state.d_x = (1 << mouse_emu_speed);
+        case 1:  // Up / Down
+          new_mouse_state.d_y = direction * (1 << mouse_emu_speed);
           new_mouse_state.changed = true;
           break;
-        case 2:  // Up
-          new_mouse_state.d_y = -(1 << mouse_emu_speed);
+        case 3:  // Scroll Up / Scroll Down
+          new_mouse_state.d_wheel = -direction * CLAMP(mouse_emu_speed >> 1, 1, 7);
           new_mouse_state.changed = true;
-          break;
-        case 3:  // Down
-          new_mouse_state.d_y = (1 << mouse_emu_speed);
-          new_mouse_state.changed = true;
-          break;
-        case 6:  // Scroll Up
-          new_mouse_state.d_wheel = CLAMP(mouse_emu_speed >> 1, 1, 7);
-          new_mouse_state.changed = true;
-          break;
-        case 7:  // Scroll Down
-          new_mouse_state.d_wheel = -CLAMP(mouse_emu_speed >> 1, 1, 7);
-          new_mouse_state.changed = true;
-          break;
-      }
-    }
-    // BREAK
-    else {
-      switch (axis_mapping_idx) {
-        case 0:  // Left
-          if (new_mouse_state.d_x < 0) {
-            new_mouse_state.d_x = 0;
-            new_mouse_state.changed = true;
-          }
-          break;
-        case 1:  // Right
-          if (new_mouse_state.d_x > 0) {
-            new_mouse_state.d_x = 0;
-            new_mouse_state.changed = true;
-          }
-          break;
-        case 2:  // Up
-          if (new_mouse_state.d_y < 0) {
-            new_mouse_state.d_y = 0;
-            new_mouse_state.changed = true;
-          }
-          break;
-        case 3:  // Down
-          if (new_mouse_state.d_y > 0) {
-            new_mouse_state.d_y = 0;
-            new_mouse_state.changed = true;
-          }
-          break;
-        case 6:  // Scroll Up
-          if (new_mouse_state.d_wheel > 0) {
-            new_mouse_state.d_wheel = 0;
-            new_mouse_state.changed = true;
-          }
-          break;
-        case 7:  // Scroll Down
-          if (new_mouse_state.d_wheel < 0) {
-            new_mouse_state.d_wheel = 0;
-            new_mouse_state.changed = true;
-          }
           break;
       }
     }
@@ -278,6 +232,7 @@ void keyboard_emulate_mouse(VirtualMouse* const mouse,
         break;
       }
     }
+    update_held_keys(&held_btn_keys, btn_mapping_idx, kb_action.type == KbActionMake);
     btn_mapping_idx >>= 1;
 
     if ((axis_mapping_idx >= NUM_KB_EMU_AXIS_MAPPINGS) &&
@@ -291,7 +246,8 @@ void keyboard_emulate_mouse(VirtualMouse* const mouse,
       }
       // BREAK
       else {
-        if (new_mouse_state.buttons[btn_mapping_idx] != 0) {
+        if ((new_mouse_state.buttons[btn_mapping_idx] != 0) &&
+            !is_held(held_btn_keys, btn_mapping_idx)) {
           new_mouse_state.buttons[btn_mapping_idx] = 0;
           new_mouse_state.changed = true;
         }
@@ -311,6 +267,26 @@ void keyboard_emulate_mouse(VirtualMouse* const mouse,
 
   // push back updated state
   mouse->update_state(&new_mouse_state);
+}
+
+void release_emulated_inputs(VirtualKeyboard* const keyboard,
+                             VirtualMouse* const mouse,
+                             VirtualJoystick* const joystick,
+                             JoystickState const* const keyboard_emu_state) {
+  held_axis_keys = 0;
+  held_btn_keys = 0;
+
+  // changed, but nothing is pressed
+  JoystickState joy_state;
+  if (keyboard_emu_state != NULL) {
+    joy_emulate_keyboard(keyboard, keyboard_emu_state, &joy_state);
+  }
+  joy_state.changed = true;
+  joystick->update_state(&joy_state, true, false);
+
+  MouseState mouse_state;
+  mouse_state.changed = true;
+  mouse->update_state(&mouse_state);
 }
 
 void mouse_emulate_joy(VirtualJoystick* const joystick,
@@ -366,4 +342,34 @@ static void sync_kb_emu_keys(VirtualKeyboard* const keyboard, KeyboardCodes code
   kb_action.type = key_down ? KbActionMake : KbActionBreak;
   kb_action.code = code;
   keyboard->enq(kb_action);
+}
+
+static void update_held_keys(uint32_t* const held_keys, uint8_t key_idx, bool key_down) {
+  // key is not mapped
+  if (key_idx >= (NUM_KB_EMU_AXIS_MAPPINGS << 1)) {
+    return;
+  }
+  if (key_down) {
+    *held_keys |= (1UL << key_idx);
+  } else {
+    *held_keys &= ~(1UL << key_idx);
+  }
+}
+
+static bool is_held(uint32_t held_keys, uint8_t mapping_idx) {
+  return ((held_keys >> (mapping_idx << 1)) & 0x3) != 0;
+}
+
+/**
+ * Returns -1, 0 or +1 for an axis after one of its keys changed.
+ * The last pressed key wins, releasing it returns to the opposite key if that is still held.
+ */
+static int8_t get_held_direction(uint8_t mapping_idx, bool key_down) {
+  int8_t direction = (mapping_idx % 2) ? 1 : -1;
+  bool same_held = is_held(held_axis_keys, mapping_idx);
+  bool opposite_held = is_held(held_axis_keys, mapping_idx ^ 1);
+
+  if (key_down) return direction;
+  if (opposite_held) return -direction;
+  return same_held ? direction : 0;
 }

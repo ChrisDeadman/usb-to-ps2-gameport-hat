@@ -90,6 +90,7 @@ static void sync_gameport_state();
 
 #include "DeviceEmulation.h"
 static void handle_device_emulation();
+static bool emulation_active = false;
 
 static void update_debug_led_state();
 
@@ -135,6 +136,12 @@ void loop() {
     // handle device emulation
     if (!setup_mode.in_setup_mode) {
       handle_device_emulation();
+      emulation_active = true;
+    } else if (emulation_active) {
+      // releases are not visible to the emulation while in setup mode
+      release_emulated_inputs(&virtual_keyboard, &virtual_mouse, &virtual_joystick,
+                              setup_mode.emu_mode == EmuModeJoyKeyb ? &joy_state : NULL);
+      emulation_active = false;
     }
 
     // get input states
