@@ -293,11 +293,20 @@ void PS2Keyboard::task() {
 }
 
 void PS2Keyboard::handle_active_command(uint8_t data_byte) {
+  // Arguments are always < 0x80 (scan code set, LEDs, typematic).
+  // Anything else means the host started a new command instead.
+  if (data_byte & 0x80) {
+    active_command = 0;
+    handle_new_command(data_byte);
+    return;
+  }
+
   switch (active_command) {
     // Set Typematic Rate/Delay
     case (0xF3):
-      typematic_rate = data_byte & 0x0F;
-      typematic_delay = data_byte >> 4;
+      // bits 0-4: repeat rate, bits 5-6: delay
+      typematic_rate = data_byte & 0x1F;
+      typematic_delay = (data_byte >> 5) & 0x03;
       active_command = 0;
       send_toHost(&ACK_CODE, 1);
       break;
@@ -330,12 +339,10 @@ void PS2Keyboard::handle_active_command(uint8_t data_byte) {
 }
 
 void PS2Keyboard::handle_new_command(uint8_t data_byte) {
-  // clear state after every command
-  key_buffer.clear();
-
   switch (data_byte) {
     // Reset
     case 0xFF:
+      key_buffer.clear();
       reset(true);
       break;
     // Resend
@@ -344,11 +351,13 @@ void PS2Keyboard::handle_new_command(uint8_t data_byte) {
       break;
     // Set defaults
     case 0xF6:
+      key_buffer.clear();
       set_defaults();
       send_toHost(&ACK_CODE, 1);
       break;
     // Disable
     case 0xF5:
+      key_buffer.clear();
       enabled = false;
       send_toHost(&ACK_CODE, 1);
       break;
