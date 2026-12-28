@@ -18,6 +18,15 @@ uint8_t XBOXRECVMapper::get_num_connected_devices() {
 }
 
 JoystickState XBOXRECVMapper::pop_state(uint8_t idx) {
+  // get slot of the n-th connected controller
+  for (uint8_t controller = 0; controller < 4; controller++) {
+    if (driver->Xbox360Connected[controller] && (idx-- == 0)) {
+      idx = controller;
+      break;
+    }
+  }
+  idx &= 0x3;
+
   JoystickState old_state = state[idx];
 
   // Analog axes
