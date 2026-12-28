@@ -38,6 +38,7 @@
 
 #define SWAP_JOY_AXIS_3_AND_4_DEFAULT false
 #define MOUSE_EMU_SPEED_DEFAULT 2
+#define MOUSE_EMU_SPEED_MAX 8  // fastest movement a PS/2 packet can hold
 
 #define NUM_KB_EMU_AXIS_MAPPINGS 12
 #define NUM_KB_EMU_BTN_MAPPINGS 10
