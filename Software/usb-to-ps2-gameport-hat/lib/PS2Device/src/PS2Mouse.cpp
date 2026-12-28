@@ -121,6 +121,15 @@ void PS2Mouse::task() {
 }
 
 void PS2Mouse::handle_active_command(uint8_t data_byte) {
+  // Arguments are always less than the lowest command code. Anything else means
+  // the host started a new command instead (wrap mode echoes everything).
+  if ((active_command != PS_MOUSE_CMD_WRAP_MODE) &&
+      (data_byte >= PS_MOUSE_CMD_SET_SCALING_1_TO_1)) {
+    active_command = 0;
+    handle_new_command(data_byte);
+    return;
+  }
+
   switch (active_command) {
     // Wrap Mode
     case (PS_MOUSE_CMD_WRAP_MODE):
@@ -150,8 +159,7 @@ void PS2Mouse::handle_active_command(uint8_t data_byte) {
           active_command = 0;
           break;
         default:
-          resolution = 1 << data_byte;
-          if (resolution > MAX_RESOLUTION) resolution = MAX_RESOLUTION;
+          resolution = (data_byte < 3) ? (1 << data_byte) : MAX_RESOLUTION;
           send_toHost(&ACK_CODE, 1);
           active_command = 0;
           break;
@@ -166,7 +174,7 @@ void PS2Mouse::handle_active_command(uint8_t data_byte) {
           active_command = 0;
           break;
         default:
-          sample_rate = data_byte;
+          sample_rate = (data_byte > 0) ? data_byte : DEFAULT_SAMPLE_RATE;
           sample_rate_history.enq(sample_rate);
           if (sample_rate_history.is_filled()) {
             // Intellimouse wheel mode
@@ -291,7 +299,9 @@ void PS2Mouse::handle_new_command(uint8_t data_byte) {
 
 uint8_t PS2Mouse::build_status_packet(uint8_t* packet) {
   packet[0] = 0;
-  packet[1] = resolution;
+  // resolution is reported as 0..3 (1, 2, 4, 8 counts/mm)
+  packet[1] = 0;
+  while ((packet[1] < 3) && ((1 << packet[1]) < resolution)) ++packet[1];
   packet[2] = sample_rate;
 
   if (!streaming_mode) packet[0] |= (1 << 6);
