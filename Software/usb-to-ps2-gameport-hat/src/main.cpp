@@ -120,7 +120,9 @@ void loop() {
   ps2_mouse.task();
 
   // check if PS/2 is busy
-  bool ps2_busy = ps2_keyboard.is_busy() || ps2_mouse.is_busy();
+  // (a disabled port must not block the other devices)
+  bool ps2_busy = (ps2_keyboard.is_busy() && !ps2_keyboard.is_stalled()) ||
+                  (ps2_mouse.is_busy() && !ps2_mouse.is_stalled());
 
   // Only if PS/2 is not busy
   if (!ps2_busy) {
@@ -220,6 +222,7 @@ static void sync_usb_joystick_state() {
     joy_leds = (JoystickLeds)(joy_leds | JoyLed2);
   }
 
+  uint8_t prev_num_joys_connected = num_joys_connected;
   num_joys_connected = 0;
 
   for (uint8_t mapper_idx = 0; mapper_idx < num_joy_mappers; mapper_idx++) {
@@ -239,6 +242,13 @@ static void sync_usb_joystick_state() {
       }
     }
   }
+
+  // axes and buttons are not released by the device if it is unplugged
+  if (num_joys_connected < prev_num_joys_connected) {
+    JoystickState neutral_state;
+    neutral_state.changed = true;
+    virtual_joystick.update_state(&neutral_state, true, false);
+  }
 }
 
 static void sync_ps2_keyboard_state() {
@@ -257,7 +267,12 @@ static void sync_ps2_keyboard_state() {
 
 static void sync_ps2_mouse_state() {
   if (mouse_state.changed) {
-    ps2_mouse.update_state(&mouse_state);
+    // emulated movement is a velocity, movement of a real mouse has to be summed up
+    bool is_velocity =
+        (setup_mode.emu_mode == EmuModeJoyMouse) || (setup_mode.emu_mode == EmuModeKeybMouse);
+    ps2_mouse.update_state(&mouse_state, !is_velocity);
+    // do not report the same movement twice
+    mouse_state.changed = false;
   }
 }
 
