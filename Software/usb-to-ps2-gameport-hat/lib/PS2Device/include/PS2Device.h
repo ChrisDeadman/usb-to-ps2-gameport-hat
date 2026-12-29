@@ -10,6 +10,9 @@ const uint8_t ACK_CODE = 0xFA;
 const uint8_t RESEND_CODE = 0xFE;
 const uint8_t BAT_OK = 0xAA;
 
+// milliseconds the host can inhibit the clock before the device counts as stalled
+const uint8_t STALL_TIMEOUT = 25;
+
 /**
  * implement in your code if you want to capture packages.
  */
@@ -46,6 +49,12 @@ class PS2Device : PS2PortObserver {
    * Returns whether this device is busy sending or receiving data.
    */
   bool is_busy();
+
+  /**
+   * Returns whether the host inhibits transmission for a longer time,
+   * e.g. because the port is disabled.
+   */
+  bool is_stalled();
 
   /**
    * Returns when this device was last inhibited by the host.

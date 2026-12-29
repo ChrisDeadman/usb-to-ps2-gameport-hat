@@ -17,12 +17,21 @@
 #define PS_MOUSE_CMD_SET_SCALING_2_TO_1 (0xE7)
 #define PS_MOUSE_CMD_SET_SCALING_1_TO_1 (0xE6)
 
-PS2Mouse::PS2Mouse(PS2Port* port) : PS2Device(port) { set_defaults(); }
+PS2Mouse::PS2Mouse(PS2Port* port) : PS2Device(port) {
+  device_id = DEVICE_ID_MOUSE_STD;
+  set_defaults();
+}
 
 uint8_t PS2Mouse::get_device_id() { return device_id; }
 
+static int16_t add_movement_delta(int16_t value, int16_t delta) {
+  int16_t result = value + delta;
+  if (result > UINT8_MAX) return UINT8_MAX;
+  if (result < -UINT8_MAX) return -UINT8_MAX;
+  return result;
+}
+
 void PS2Mouse::set_defaults() {
-  device_id = DEVICE_ID_MOUSE_STD;
   active_command = 0;
   streaming_mode = true;
   data_reporting = false;
@@ -30,10 +39,14 @@ void PS2Mouse::set_defaults() {
   resolution = DEFAULT_RESOLUTION;
   scaling_2x1 = DEFAULT_SCALING_2X1;
   state_changed = false;
+  movement_sending = false;
+  clear_movement();
   sample_rate_history.clear();
 }
 
 void PS2Mouse::reset(bool send_ack) {
+  // wheel mode is only left by a reset, not by 'set defaults'
+  device_id = DEVICE_ID_MOUSE_STD;
   set_defaults();
   uint8_t packet[3];
   uint8_t idx = 0;
@@ -45,7 +58,7 @@ void PS2Mouse::reset(bool send_ack) {
   send_toHost(packet, idx);
 }
 
-void PS2Mouse::update_state(MouseState const* const new_state) {
+void PS2Mouse::update_state(MouseState const* const new_state, bool add_movement) {
   uint16_t d_x_scaled = abs(new_state->d_x);
   uint16_t d_y_scaled = abs(new_state->d_y);
 
@@ -57,11 +70,20 @@ void PS2Mouse::update_state(MouseState const* const new_state) {
     res <<= 1;
   }
 
-  state.d_x = (new_state->d_x < 0) ? -d_x_scaled : d_x_scaled;
-  state.d_y = (new_state->d_y < 0) ? -d_y_scaled : d_y_scaled;
-  state.d_wheel = new_state->d_wheel;
+  // keep movement which was not sent yet
+  if (!add_movement) {
+    clear_movement();
+  }
+  // nobody is listening
+  if (data_reporting || !streaming_mode) {
+    state.d_x =
+        add_movement_delta(state.d_x, (new_state->d_x < 0) ? -d_x_scaled : d_x_scaled);
+    state.d_y =
+        add_movement_delta(state.d_y, (new_state->d_y < 0) ? -d_y_scaled : d_y_scaled);
+    state.d_wheel = add_movement_delta(state.d_wheel, new_state->d_wheel);
+  }
   memcpy(state.buttons, new_state->buttons, MouseState::NUM_BUTTONS);
-  state_changed = new_state->changed;
+  state_changed |= new_state->changed;
 }
 
 void PS2Mouse::task() {
@@ -76,6 +98,15 @@ void PS2Mouse::task() {
     uint8_t data_byte = receiver.pop_data();
     bool data_valid = receiver.is_data_valid();
     ps2_data_received(port->data_pin, data_byte, data_valid);  // debug logging
+    // movement packet was interrupted -> send it again later
+    if (movement_sending && (send_buffer_idx < send_buffer_len) &&
+        (!data_valid || (data_byte != PS_MOUSE_CMD_RESEND))) {
+      state.d_x = add_movement_delta(state.d_x, sent_state.d_x);
+      state.d_y = add_movement_delta(state.d_y, sent_state.d_y);
+      state.d_wheel = add_movement_delta(state.d_wheel, sent_state.d_wheel);
+      state_changed = true;
+      movement_sending = false;
+    }
     // stop sending in case we currently are
     send_buffer_idx = send_buffer_len;
     // invoke command handlers
@@ -85,6 +116,9 @@ void PS2Mouse::task() {
       } else {
         handle_new_command(data_byte);
       }
+    } else {
+      // transmission error -> request resend
+      send_toHost(&RESEND_CODE, 1);
     }
     return;
   }
@@ -96,6 +130,8 @@ void PS2Mouse::task() {
     sender.begin_send(data_byte);
     return;
   }
+
+  movement_sending = false;
 
   // wait until sample time has passed
   sample_timer.tick();
@@ -116,7 +152,10 @@ void PS2Mouse::task() {
   uint8_t packet[4];
   uint8_t packet_len = build_movement_packet(scaling_2x1, packet);
   send_toHost(packet, packet_len);
+  sent_state = state;
+  movement_sending = true;
   state_changed = false;
+  clear_movement();
   sample_timer.reset();
 }
 
@@ -276,6 +315,8 @@ void PS2Mouse::handle_new_command(uint8_t data_byte) {
     // Disable Data Reporting
     case PS_MOUSE_CMD_DISABLE_DATA_REPORTING:
       data_reporting = false;
+      movement_sending = false;
+      clear_movement();
       send_toHost(&ACK_CODE, 1);
       break;
     // Status request
@@ -288,6 +329,8 @@ void PS2Mouse::handle_new_command(uint8_t data_byte) {
     case PS_MOUSE_CMD_READ_DATA:
       packet[0] = ACK_CODE;
       packet_len = build_movement_packet(false, &packet[1]);
+      state_changed = false;
+      clear_movement();
       send_toHost(packet, packet_len + 1);
       break;
     // Unknown command -> request resend
@@ -354,6 +397,12 @@ uint8_t PS2Mouse::build_movement_packet(boolean use_2x1_scaling, uint8_t* packet
   }
 
   return device_id >= DEVICE_ID_MOUSE_WHEEL ? 4 : 3;  // return packet length
+}
+
+void PS2Mouse::clear_movement() {
+  state.d_x = 0;
+  state.d_y = 0;
+  state.d_wheel = 0;
 }
 
 int16_t PS2Mouse::apply_2x1_scaling(int16_t movement) {

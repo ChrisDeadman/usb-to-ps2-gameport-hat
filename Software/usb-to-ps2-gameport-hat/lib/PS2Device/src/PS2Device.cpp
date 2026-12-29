@@ -28,6 +28,11 @@ bool PS2Device::is_busy() {
          (send_buffer_idx < send_buffer_len);
 }
 
+bool PS2Device::is_stalled() {
+  return port->clock_inhibited && !receiver.is_busy() &&
+         ((millis() - time_last_inhibit) > STALL_TIMEOUT);
+}
+
 unsigned long PS2Device::get_time_last_inhibit() { return time_last_inhibit; }
 
 unsigned long PS2Device::get_time_last_host_rts() { return time_last_host_rts; }
@@ -62,6 +67,10 @@ void PS2Device::on_clock() {
 
 void PS2Device::on_host_rts() {
   time_last_host_rts = millis();
+  // byte was already prepared while the host inhibited the clock -> not sent yet
+  if (sender.is_busy() && (sender.bits_sent() < 11)) {
+    send_buffer_idx -= 1;
+  }
   sender.end_send();
   receiver.begin_receive();
 }

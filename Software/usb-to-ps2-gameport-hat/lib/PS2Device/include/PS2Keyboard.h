@@ -11,7 +11,7 @@ class PS2Keyboard : public PS2Device {
  private:
   const uint8_t DEFAULT_TYPEMATIC_DELAY = 0x01;
   const uint8_t DEFAULT_TYPEMATIC_RATE = 0x0B;
-  const uint8_t SCAN_CODE_SET = 0x41;  // Set 2
+  const uint8_t SCAN_CODE_SET = 0x02;  // Set 2
 
   const uint8_t DEVICE_ID[2] = {0xAB, 0x83};
 
@@ -26,6 +26,11 @@ class PS2Keyboard : public PS2Device {
 
   KeyboardLeds led_state;
   KeyBuffer key_buffer;
+
+  // key packet which is currently sent, has to be repeated if interrupted by a command
+  const uint8_t* key_packet;
+  uint8_t key_packet_len;
+  bool key_packet_interrupted;
 
  public:
   PS2Keyboard(PS2Port* const port);
@@ -62,6 +67,7 @@ class PS2Keyboard : public PS2Device {
  private:
   void handle_active_command(uint8_t data_byte);
   void handle_new_command(uint8_t data_byte);
+  void send_key_packet(const uint8_t* packet, uint8_t packet_len);
 };
 
 #endif  //_PS2_KEYBOARD_H_
