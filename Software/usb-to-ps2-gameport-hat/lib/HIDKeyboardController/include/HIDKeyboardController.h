@@ -19,6 +19,8 @@ class HIDKeyboardController : virtual public HIDReportParser {
   KeyBuffer key_buffer;
   uint8_t send_report_buffer[1] __attribute__((aligned(4)));
 
+  void release_all_keys();
+
  public:
   HIDKeyboardController(HID *driver);
 
