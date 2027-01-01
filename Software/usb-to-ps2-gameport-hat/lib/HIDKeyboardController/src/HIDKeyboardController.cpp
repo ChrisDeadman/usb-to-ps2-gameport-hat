@@ -258,8 +258,28 @@ bool HIDKeyboardController::is_connected() { return driver->isReady(); }
 
 KeyboardModifierState HIDKeyboardController::get_modifier_state() { return modifier_state; };
 
+void HIDKeyboardController::release_all_keys() {
+  // new keyboards start with LEDs turned off
+  led_state = KbLedNone;
+
+  bool pressed = modifier_state != ModNone;
+  for (uint8_t i = 0; i < KEYBOARD_KRO; i++) {
+    pressed |= (prev_state[i] != 0) && (prev_state[i] != NoKey);
+  }
+  if (pressed) {
+    uint8_t empty_report[2 + KEYBOARD_KRO] = {0};
+    HIDKeyboardController::Parse(NULL, 0, sizeof(empty_report), empty_report);
+  }
+}
+
 KeyboardAction HIDKeyboardController::deq() {
   KeyboardAction kb_action;
+
+  // keys are not released by the device if it is unplugged
+  if (!driver->isReady()) {
+    release_all_keys();
+  }
+
   if (key_buffer.length() > 0) {
     kb_action = key_buffer.deq();
   } else {
@@ -336,6 +356,17 @@ void HIDKeyboardController::Parse(HID * /* hid */, uint32_t /* is_rpt_id */, uin
     }
   }
 
+  // Too many keys pressed (ErrorRollOver): the report does not contain the
+  // actual keys, so keep the previous state until the next valid report.
+  if ((len > 2) && (buf[2] == 0x01)) {
+    return;
+  }
+
+  // unknown keys
+  for (uint32_t i = 2; (i < len) && (i < 2 + KEYBOARD_KRO); i++) {
+    if (buf[i] >= sizeof(keycode_table) / sizeof(keycode_table[0])) buf[i] = 0;
+  }
+
   // handle keys
   for (uint32_t i = 0; i < KEYBOARD_KRO; i++) {
     bool down = (len > 2 + i) && (buf[2 + i] > 0);
@@ -349,7 +380,7 @@ void HIDKeyboardController::Parse(HID * /* hid */, uint32_t /* is_rpt_id */, uin
     if (down) {
       KeyboardCodes key = keycode_table[buf[2 + i]];
       // handle Pause / Break
-      if ((key == Pause) && (modifier_state | (ModLeftCtrl | ModRightCtrl))) {
+      if ((key == Pause) && (modifier_state & (ModLeftCtrl | ModRightCtrl))) {
         key = Break;
       }
       // enqueue MAKE

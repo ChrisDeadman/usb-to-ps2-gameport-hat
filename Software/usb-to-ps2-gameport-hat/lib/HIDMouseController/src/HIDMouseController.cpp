@@ -17,6 +17,13 @@ HIDMouseController::HIDMouseController(HID *driver) : driver(driver) {
 bool HIDMouseController::is_connected() { return driver->isReady(); }
 
 MouseState HIDMouseController::pop_state() {
+  // buttons are not released by the device if it is unplugged
+  if (button_pressed && !driver->isReady()) {
+    reset_state();
+    state.changed = true;
+    button_pressed = false;
+  }
+
   MouseState state_copy = state;
   reset_state();
   return state_copy;
@@ -33,6 +40,7 @@ void HIDMouseController::Parse(HID * /* hid */, uint32_t /* is_rpt_id */, uint32
     state.buttons[3] = (buf[0] & 0x08) > 0;
     state.buttons[4] = (buf[0] & 0x10) > 0;
     state.changed = true;
+    button_pressed = (buf[0] & 0x1F) > 0;
   }
 
   if (len > 2) {

@@ -7,7 +7,7 @@
 class HIDDescriptionParser {
  private:
   static const uint8_t USB_CLASS_CODE_HID = 0x03;
-  static const uint8_t MAX_USAGE_DESCRIPTIONS = 10;
+  static const uint8_t MAX_USAGE_DESCRIPTIONS = 24;
 
   USBHost* const usb;
 
@@ -43,6 +43,12 @@ class HIDDescriptionParser {
    * Parses a device descriptor and stores the usage descriptions.
    */
   uint32_t parseDeviceDescriptor(uint8_t address, uint8_t endpoint);
+
+ private:
+  /**
+   * Parses a HID report descriptor and appends the usage descriptions.
+   */
+  void parseReportDescriptor(uint8_t const* const buffer, uint16_t length);
 };
 
 #endif  // _HID_DESCRIPTION_PARSER_H_

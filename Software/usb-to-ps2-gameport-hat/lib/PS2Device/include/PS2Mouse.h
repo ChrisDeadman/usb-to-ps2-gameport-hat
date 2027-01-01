@@ -31,6 +31,10 @@ class PS2Mouse : public PS2Device {
   MouseState state;
   bool state_changed;
 
+  // movement packet which is currently sent
+  MouseState sent_state;
+  bool movement_sending;
+
  public:
   PS2Mouse(PS2Port* const port);
 
@@ -54,7 +58,7 @@ class PS2Mouse : public PS2Device {
   /**
    * Updates the mouse state from an external source.
    */
-  void update_state(MouseState const* const new_state);
+  void update_state(MouseState const* const new_state, bool add_movement = false);
 
   /**
    * PS/2 main task.
@@ -68,6 +72,7 @@ class PS2Mouse : public PS2Device {
   void handle_new_command(uint8_t data_byte);
   uint8_t build_status_packet(uint8_t* packet);
   uint8_t build_movement_packet(boolean use_2x1_scaling, uint8_t* packet);
+  void clear_movement();
   int16_t apply_2x1_scaling(int16_t movement);
 };
 

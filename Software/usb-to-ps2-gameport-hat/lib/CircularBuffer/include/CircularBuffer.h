@@ -71,8 +71,8 @@ CircularBuffer<T, SIZE>::CircularBuffer() {
 template <typename T, uint16_t SIZE>
 uint16_t CircularBuffer<T, SIZE>::length() {
   if (rear_idx == UINT16_MAX) return 0;
-  uint16_t len = (rear_idx - front_idx) + 1;
-  return len > 0 ? len : SIZE;
+  if (rear_idx >= front_idx) return (rear_idx - front_idx) + 1;
+  return (SIZE - front_idx) + rear_idx + 1;
 }
 
 template <typename T, uint16_t SIZE>
@@ -86,7 +86,7 @@ void CircularBuffer<T, SIZE>::enq(T value) {
   buffer[rear_idx] = value;
   if (front_idx == UINT16_MAX) {
     front_idx = 0;
-  } else if (rear_idx <= front_idx) {
+  } else if (rear_idx == front_idx) {
     front_idx = (uint16_t)(front_idx + 1) % SIZE;
   }
 }

@@ -80,7 +80,7 @@ static const KeycodeTableEntry keycode_table[] = {
   {{0x07,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x07,NoKey}},     // F12
   {{0xE0,0x7C,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey},   {0xE0,0xF0,0x7C}},       // Print Screen
   {{0x7E,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x7E,NoKey}},     // Scroll Lock
-  {{0xE0,0xF0,0x7E,0xE0,0x7E,NoKey,NoKey,NoKey},         {NoKey,NoKey,NoKey}}, // Break (Ctrl-Pause)
+  {{0xE0,0x7E,0xE0,0xF0,0x7E,NoKey,NoKey,NoKey},         {NoKey,NoKey,NoKey}}, // Break (Ctrl-Pause)
   {{0xE1,0x14,0x77,0xE1,0xF0,0x14,0xF0,0x77},               {NoKey,NoKey,NoKey}}, // Pause
   {{0xE0,0x70,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey},   {0xE0,0xF0,0x70}},       // Insert
   {{0xE0,0x6C,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey},   {0xE0,0xF0,0x6C}},       // Home
@@ -112,9 +112,9 @@ static const KeycodeTableEntry keycode_table[] = {
   {{0x61,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x61,NoKey}},     // Europe 2
   {{0xE0,0x2F,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey},   {0xE0,0xF0,0x2F}},       // App
   {{0x0F,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x0F,NoKey}},     // Keypad =
-  {{0x2F,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x2F,NoKey}},     // F13
-  {{0x37,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x37,NoKey}},     // F14
-  {{0x3F,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x3F,NoKey}},     // F15
+  {{0x08,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x08,NoKey}},     // F13
+  {{0x10,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x10,NoKey}},     // F14
+  {{0x18,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x18,NoKey}},     // F15
   {{0x6D,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x6D,NoKey}},     // Keypad , (Brazilian Keypad .)
   {{0x51,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x51,NoKey}},     // Keyboard Int'l 1 ろ (Ro)
   {{0x13,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey,NoKey}, {0xF0,0x13,NoKey}},     // Keyboard Int'l 2 かたかな ひらがな ローマ字 (Katakana/Hiragana)
@@ -160,6 +160,9 @@ void PS2Keyboard::set_defaults() {
   typematic_rate = DEFAULT_TYPEMATIC_RATE;
 
   led_state = KbLedAll;
+
+  key_packet = NULL;
+  key_packet_interrupted = false;
 }
 
 KeyboardLeds PS2Keyboard::get_led_state() { return led_state; }
@@ -193,6 +196,11 @@ void PS2Keyboard::task() {
     uint8_t data_byte = receiver.pop_data();
     bool data_valid = receiver.is_data_valid();
     ps2_data_received(port->data_pin, data_byte, data_valid);  // debug logging
+    // remember to repeat an incomplete key packet, otherwise a release could get lost
+    if ((key_packet != NULL) && (send_buffer_idx < send_buffer_len) &&
+        (!data_valid || (data_byte != 0xFE))) {
+      key_packet_interrupted = true;
+    }
     // stop sending in case we currently are
     send_buffer_idx = send_buffer_len;
     // invoke command handlers
@@ -202,6 +210,9 @@ void PS2Keyboard::task() {
       } else {
         handle_new_command(data_byte);
       }
+    } else {
+      // transmission error -> request resend
+      send_toHost(&RESEND_CODE, 1);
     }
     return;
   }
@@ -220,6 +231,13 @@ void PS2Keyboard::task() {
   {
     return;
   }
+
+  // repeat key packet if it was interrupted
+  if (key_packet_interrupted) {
+    send_key_packet(key_packet, key_packet_len);
+    return;
+  }
+  key_packet = NULL;
 
   // clock timers
   typematic_delay_timer.tick();
@@ -259,7 +277,7 @@ void PS2Keyboard::task() {
 
     // send packet
     if (packet_len > 0) {
-      send_toHost(packet, packet_len);
+      send_key_packet(packet, packet_len);
     }
 
     // apply typematic delay after keycode change
@@ -284,7 +302,7 @@ void PS2Keyboard::task() {
     const uint8_t* packet = keycode_table[last_action.code].make;
     uint8_t packet_len = get_keycode_entry_len(packet, MAX_MAKE_PACKET_SIZE);
     if (packet_len > 0) {
-      send_toHost(packet, packet_len);
+      send_key_packet(packet, packet_len);
     }
 
     // apply typematic rate again on next repeat
@@ -293,11 +311,20 @@ void PS2Keyboard::task() {
 }
 
 void PS2Keyboard::handle_active_command(uint8_t data_byte) {
+  // Arguments are always < 0x80 (scan code set, LEDs, typematic).
+  // Anything else means the host started a new command instead.
+  if (data_byte & 0x80) {
+    active_command = 0;
+    handle_new_command(data_byte);
+    return;
+  }
+
   switch (active_command) {
     // Set Typematic Rate/Delay
     case (0xF3):
-      typematic_rate = data_byte & 0x0F;
-      typematic_delay = data_byte >> 4;
+      // bits 0-4: repeat rate, bits 5-6: delay
+      typematic_rate = data_byte & 0x1F;
+      typematic_delay = (data_byte >> 5) & 0x03;
       active_command = 0;
       send_toHost(&ACK_CODE, 1);
       break;
@@ -330,12 +357,10 @@ void PS2Keyboard::handle_active_command(uint8_t data_byte) {
 }
 
 void PS2Keyboard::handle_new_command(uint8_t data_byte) {
-  // clear state after every command
-  key_buffer.clear();
-
   switch (data_byte) {
     // Reset
     case 0xFF:
+      key_buffer.clear();
       reset(true);
       break;
     // Resend
@@ -344,11 +369,15 @@ void PS2Keyboard::handle_new_command(uint8_t data_byte) {
       break;
     // Set defaults
     case 0xF6:
+      key_buffer.clear();
       set_defaults();
       send_toHost(&ACK_CODE, 1);
       break;
     // Disable
     case 0xF5:
+      key_buffer.clear();
+      key_packet = NULL;
+      key_packet_interrupted = false;
       enabled = false;
       send_toHost(&ACK_CODE, 1);
       break;
@@ -363,9 +392,11 @@ void PS2Keyboard::handle_new_command(uint8_t data_byte) {
       send_toHost(&ACK_CODE, 1);
       break;
     // Get Device ID
-    case 0xF2:
-      send_toHost(DEVICE_ID, sizeof(DEVICE_ID));
+    case 0xF2: {
+      uint8_t id_packet[] = {ACK_CODE, DEVICE_ID[0], DEVICE_ID[1]};
+      send_toHost(id_packet, sizeof(id_packet));
       break;
+    }
     // Set Scancode-Set
     case 0xF0:
       active_command = data_byte;
@@ -397,6 +428,13 @@ void PS2Keyboard::handle_new_command(uint8_t data_byte) {
       send_toHost(&RESEND_CODE, 1);
       break;
   }
+}
+
+void PS2Keyboard::send_key_packet(const uint8_t* packet, uint8_t packet_len) {
+  key_packet = packet;
+  key_packet_len = packet_len;
+  key_packet_interrupted = false;
+  send_toHost(packet, packet_len);
 }
 
 static uint8_t get_keycode_entry_len(const uint8_t* entry, uint8_t size) {

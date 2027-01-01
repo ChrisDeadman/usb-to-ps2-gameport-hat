@@ -183,7 +183,7 @@ SetupKeys SetupMode::get_key_state() {
         keyboard->enq(kb_action);
         break;
     }
-  } else {
+  } else if (kb_action.type != KbActionNone) {
     // put back what we don't consume
     keyboard->enq(kb_action);
   }
@@ -244,8 +244,9 @@ void SetupMode::set_item_value(int8_t delta) {
       swap_joy_axis_3_and_4 = !swap_joy_axis_3_and_4;
       break;
     case 2:
-      if (((int8_t)mouse_emu_speed + delta) > 0) {
-        mouse_emu_speed += delta;
+      new_value = (int8_t)mouse_emu_speed + delta;
+      if ((new_value > 0) && (new_value <= MOUSE_EMU_SPEED_MAX)) {
+        mouse_emu_speed = (uint8_t)new_value;
       }
       break;
     default:

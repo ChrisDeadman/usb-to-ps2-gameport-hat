@@ -11,6 +11,7 @@ class HIDMouseController : virtual public HIDReportParser {
   HID *driver;
 
   MouseState state;
+  bool button_pressed = false;
 
  public:
   HIDMouseController(HID *driver);

@@ -40,7 +40,7 @@ void VirtualJoystick::update_state(JoystickState const* const new_state, bool is
     }
   }
 
-  state.changed = new_state->changed;
+  state.changed |= new_state->changed;
 }
 
 void VirtualJoystick::reset_state() {

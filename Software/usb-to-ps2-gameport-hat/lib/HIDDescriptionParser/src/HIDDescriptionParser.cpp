@@ -8,7 +8,7 @@ uint8_t HIDDescriptionParser::getUsageDescriptionCount() {
 
 HIDReportUsageDescription const *const HIDDescriptionParser::getUsageDescription(
     uint8_t idx) {
-  return &usageDescriptions[idx % usageDescriptionCount];
+  return &usageDescriptions[idx % MAX_USAGE_DESCRIPTIONS];
 }
 
 static uint8_t scale_value(uint16_t value,
@@ -20,10 +20,11 @@ uint32_t HIDDescriptionParser::parseHidDataBlock(
     uint32_t outputSize) {
   uint32_t outputLen = 0;
 
-  // in case of placeholder -> ignore incomplete byte
+  // in case of placeholder -> skip all of its bits
   if (description->placeholder) {
-    *bitIdx = 0;
-    *inputIdx = (*inputIdx) + 1;
+    uint32_t bits = *bitIdx + (uint32_t)description->reportSize * description->reportCount;
+    *inputIdx = (*inputIdx) + (bits >> 3);
+    *bitIdx = bits & 0x7;
     return 0;
   }
 
@@ -31,8 +32,10 @@ uint32_t HIDDescriptionParser::parseHidDataBlock(
     uint16_t curValue = 0;
     uint8_t bitsRemaining = description->reportSize;
     for (; bitsRemaining > 0; bitsRemaining--) {
-      if (input[*inputIdx] & (1 << *bitIdx)) {
-        curValue |= 1 << (description->reportSize - bitsRemaining);
+      uint8_t bitPos = description->reportSize - bitsRemaining;
+      // only the lower 16 bits are supported
+      if ((bitPos < 16) && (input[*inputIdx] & (1 << *bitIdx))) {
+        curValue |= 1U << bitPos;
       }
       if (*bitIdx >= 7) {
         *bitIdx = 0;
@@ -45,7 +48,10 @@ uint32_t HIDDescriptionParser::parseHidDataBlock(
       if (description->usage != 0x39) { /* do not scale HATs */
         output[outputLen] = scale_value(curValue, description);
       } else {
-        output[outputLen] = min(curValue, 0xFF);
+        // 0xFF if not pressed
+        int32_t direction = (int32_t)curValue - description->logicalMinimum;
+        bool pressed = (direction >= 0) && ((int32_t)curValue <= description->logicalMaximum);
+        output[outputLen] = pressed ? min(direction, 0xFF) : 0xFF;
       }
       ++outputLen;
     }
@@ -57,8 +63,9 @@ uint32_t HIDDescriptionParser::parseHidDataBlock(
 uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
                                                      uint8_t endpoint) {
   static const uint16_t BUFFER_SIZE = 128;
-  uint8_t receiveBuffer[BUFFER_SIZE];
-  uint8_t hidRepDescBuffer[BUFFER_SIZE];
+  static const uint16_t REPORT_DESC_BUFFER_SIZE = 512;
+  uint8_t receiveBuffer[BUFFER_SIZE] __attribute__((aligned(4)));
+  uint8_t hidRepDescBuffer[REPORT_DESC_BUFFER_SIZE] __attribute__((aligned(4)));
   uint8_t rcode;
 
   // reset usage descriptors
@@ -83,7 +90,10 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
   USBTRACE2("bNumConfigurations=", devDesc->bNumConfigurations);
   USBTRACE("\r\n");
 
-  for (uint8_t configIdx = 0; configIdx < devDesc->bNumConfigurations; configIdx++) {
+  // NOTE: receiveBuffer is reused below
+  uint8_t numConfigurations = devDesc->bNumConfigurations;
+
+  for (uint8_t configIdx = 0; configIdx < numConfigurations; configIdx++) {
     rcode =
         usb->getConfDescr(address, endpoint, sizeof(USB_CONFIGURATION_DESCRIPTOR),
                           configIdx, (uint8_t *)receiveBuffer);
@@ -114,6 +124,7 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
     while ((bufferIdx + 2) < totalLength) {
       uint8_t descLen = receiveBuffer[bufferIdx];
       uint8_t descType = receiveBuffer[bufferIdx + 1];
+      if (descLen < 2) break;                          // invalid descriptor
       if ((bufferIdx + descLen) > totalLength) break;  // not enough memory
 
       switch (descType) {
@@ -163,7 +174,7 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
             // and query an interface (00001)
             uint8_t requestType = 0x81;
             uint8_t request = GET_DESCRIPTOR;
-            uint16_t responseLen = min(hidClassDesc->wDescriptorLength, BUFFER_SIZE);
+            uint16_t responseLen = min(hidClassDesc->wDescriptorLength, REPORT_DESC_BUFFER_SIZE);
             rcode = usb->ctrlReq(address, endpoint, requestType, request,
                                  hidInterfaceNumber, HID_DESCRIPTOR_REPORT,
                                  hidInterfaceNumber, responseLen, 0,
@@ -181,127 +192,7 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
             }
             USBTRACE("\r\n");
 
-            // Parse HID Report Descriptor
-            uint8_t usagePage = 0;
-            uint8_t usage = 0;
-            uint16_t logicalMinimum = 0;
-            uint16_t logicalMaximum = 0;
-            uint16_t physicalMinimum = 0;
-            uint16_t physicalMaximum = 0;
-            uint8_t usageMinimum = 0;
-            uint8_t usageMaximum = 0;
-            uint8_t reportSize = 0;
-            uint8_t reportCount = 1;
-            for (uint16_t idx = 0; idx < responseLen; idx += 2) {
-              uint8_t key = hidRepDescBuffer[idx];
-              uint8_t value = hidRepDescBuffer[idx + 1];
-              switch (key) {
-                case 0x05: {  // usage Page
-                  usagePage = value;
-                  break;
-                }
-                case 0x09: {  // usage
-                  usage = value;
-                  break;
-                }
-                case 0x15: {  // logical minimum
-                  logicalMinimum = value;
-                  break;
-                }
-                case 0x16: {  // 3-byte version
-                  logicalMinimum = value | (hidRepDescBuffer[idx + 2] << 8);
-                  idx++;
-                  break;
-                }
-                case 0x25: {  // logical maximum
-                  logicalMaximum = value;
-                  break;
-                }
-                case 0x26: {  // 3-byte version
-                  logicalMaximum = value | (hidRepDescBuffer[idx + 2] << 8);
-                  idx++;
-                  break;
-                }
-                case 0x35: {  // physical minimum
-                  physicalMinimum = value;
-                  break;
-                }
-                case 0x36: {  // 3-byte version
-                  physicalMinimum = value | (hidRepDescBuffer[idx + 2] << 8);
-                  idx++;
-                  break;
-                }
-                case 0x45: {  // physical maximum
-                  physicalMaximum = value;
-                  break;
-                }
-                case 0x46: {  // 3-byte version
-                  physicalMaximum = value | (hidRepDescBuffer[idx + 2] << 8);
-                  idx++;
-                  break;
-                }
-                case 0x19: {  // usage minimum
-                  usageMinimum = value;
-                  break;
-                }
-                case 0x29: {  // usage maximum
-                  usageMaximum = value;
-                  break;
-                }
-                case 0x75: {  // report size
-                  reportSize = value;
-                  break;
-                }
-                case 0x95: {  // report count
-                  reportCount = value;
-                  break;
-                }
-                case 0x81: {  // input
-                  USBTRACE("USB HID USAGE DESCRIPTOR\r\n");
-                  USBTRACE2("usagePage=", usagePage);
-                  USBTRACE2("usage=", usage);
-                  USBTRACE2("logicalMinimum=", logicalMinimum);
-                  USBTRACE2("logicalMaximum=", logicalMaximum);
-                  USBTRACE2("physicalMinimum=", physicalMinimum);
-                  USBTRACE2("physicalMaximum=", physicalMaximum);
-                  USBTRACE2("usageMinimum=", usageMinimum);
-                  USBTRACE2("usageMaximum=", usageMaximum);
-                  USBTRACE2("reportSize=", reportSize);
-                  USBTRACE2("reportCount=", reportCount);
-                  USBTRACE2("placeholder=", value & 1);
-                  USBTRACE("\r\n");
-
-                  if (usageDescriptionCount < MAX_USAGE_DESCRIPTIONS) {
-                    usageDescriptions[usageDescriptionCount].usagePage = usagePage;
-                    usageDescriptions[usageDescriptionCount].usage = usage;
-                    usageDescriptions[usageDescriptionCount].logicalMinimum =
-                        logicalMinimum;
-                    usageDescriptions[usageDescriptionCount].logicalMaximum =
-                        logicalMaximum;
-                    usageDescriptions[usageDescriptionCount].physicalMinimum =
-                        physicalMinimum;
-                    usageDescriptions[usageDescriptionCount].physicalMaximum =
-                        physicalMaximum;
-                    usageDescriptions[usageDescriptionCount].usageMinimum =
-                        usageMinimum;
-                    usageDescriptions[usageDescriptionCount].usageMaximum =
-                        usageMaximum;
-                    usageDescriptions[usageDescriptionCount].reportSize = reportSize;
-                    usageDescriptions[usageDescriptionCount].reportCount =
-                        reportCount;
-                    usageDescriptions[usageDescriptionCount].placeholder = value & 1;
-                    usageDescriptionCount++;
-                  }
-
-                  usage = 0;
-                  usageMinimum = 0;
-                  usageMaximum = 0;
-                  reportSize = 0;
-                  reportCount = 1;
-                  break;
-                }
-              }
-            }
+            parseReportDescriptor(hidRepDescBuffer, responseLen);
           }
           break;
         }
@@ -316,22 +207,194 @@ uint32_t HIDDescriptionParser::parseDeviceDescriptor(uint8_t address,
   return 0;
 }
 
+void HIDDescriptionParser::parseReportDescriptor(uint8_t const *const buffer, uint16_t length) {
+  // global items, valid until changed
+  struct {
+    uint16_t usagePage;
+    int32_t logicalMinimum;
+    int32_t logicalMaximum;
+    uint16_t physicalMinimum;
+    uint16_t physicalMaximum;
+    uint8_t reportSize;
+    uint8_t reportCount;
+    uint8_t reportId;
+  } global = {0, 0, 0, 0, 0, 0, 1, 0}, global_stack = global;
+
+  // local items, only valid for the next main item
+  uint16_t usage = 0;
+  uint16_t usageMinimum = 0;
+  uint16_t usageMaximum = 0;
+
+  uint16_t applicationPage = 0;
+  uint16_t applicationUsage = 0;
+
+  uint16_t idx = 0;
+  while (idx < length) {
+    uint8_t key = buffer[idx++];
+
+    // long items are not used by any device class -> skip
+    if (key == 0xFE) {
+      if (idx >= length) break;
+      idx += buffer[idx] + 2;
+      continue;
+    }
+
+    // items have 0, 1, 2 or 4 bytes of data
+    uint8_t size = key & 0x03;
+    if (size == 3) size = 4;
+    if ((idx + size) > length) break;  // incomplete item
+
+    uint32_t value = 0;
+    for (uint8_t i = 0; i < size; i++) {
+      value |= (uint32_t)buffer[idx + i] << (i << 3);
+    }
+    int32_t signedValue = (size == 1)   ? (int8_t)value
+                          : (size == 2) ? (int16_t)value
+                                        : (int32_t)value;
+    idx += size;
+
+    bool isMainItem = false;
+    switch (key & 0xFC) {
+      //
+      // Global items
+      //
+      case 0x04:  // usage page
+        global.usagePage = value;
+        break;
+      case 0x14:  // logical minimum
+        global.logicalMinimum = signedValue;
+        break;
+      case 0x24:  // logical maximum
+        global.logicalMaximum = value;
+        break;
+      case 0x34:  // physical minimum
+        global.physicalMinimum = value;
+        break;
+      case 0x44:  // physical maximum
+        global.physicalMaximum = value;
+        break;
+      case 0x74:  // report size
+        global.reportSize = value;
+        break;
+      case 0x84:  // report ID
+        global.reportId = value;
+        break;
+      case 0x94:  // report count
+        global.reportCount = value;
+        break;
+      case 0xA4:  // push
+        global_stack = global;
+        break;
+      case 0xB4:  // pop
+        global = global_stack;
+        break;
+      //
+      // Local items
+      //
+      case 0x08:  // usage
+        usage = value;
+        break;
+      case 0x18:  // usage minimum
+        usageMinimum = value;
+        break;
+      case 0x28:  // usage maximum
+        usageMaximum = value;
+        break;
+      //
+      // Main items
+      //
+      case 0xA0:  // collection
+        isMainItem = true;
+        if (value == 0x01) {  // application
+          applicationPage = global.usagePage;
+          applicationUsage = usage;
+        }
+        break;
+      case 0x80: {  // input
+        isMainItem = true;
+
+        int32_t logicalMaximum = global.logicalMaximum;
+        // maximum is only signed if minimum is negative
+        if ((global.logicalMinimum < 0) && (logicalMaximum > INT8_MAX) &&
+            (global.reportSize <= 8)) {
+          logicalMaximum = (int8_t)logicalMaximum;
+        }
+
+        if (usageDescriptionCount < MAX_USAGE_DESCRIPTIONS) {
+          HIDReportUsageDescription *desc = &usageDescriptions[usageDescriptionCount++];
+          desc->reportId = global.reportId;
+          desc->applicationPage = applicationPage;
+          desc->applicationUsage = applicationUsage;
+          desc->usagePage = global.usagePage;
+          desc->usage = (usage > 0) ? usage : usageMinimum;
+          desc->logicalMinimum = global.logicalMinimum;
+          desc->logicalMaximum = logicalMaximum;
+          desc->physicalMinimum = global.physicalMinimum;
+          desc->physicalMaximum = global.physicalMaximum;
+          desc->usageMinimum = usageMinimum;
+          desc->usageMaximum = usageMaximum;
+          desc->reportSize = global.reportSize;
+          desc->reportCount = global.reportCount;
+          desc->placeholder = value & 1;
+
+          USBTRACE("USB HID USAGE DESCRIPTOR\r\n");
+          USBTRACE2("reportId=", desc->reportId);
+          USBTRACE2("usagePage=", desc->usagePage);
+          USBTRACE2("usage=", desc->usage);
+          USBTRACE2("logicalMinimum=", desc->logicalMinimum);
+          USBTRACE2("logicalMaximum=", desc->logicalMaximum);
+          USBTRACE2("physicalMinimum=", desc->physicalMinimum);
+          USBTRACE2("physicalMaximum=", desc->physicalMaximum);
+          USBTRACE2("usageMinimum=", desc->usageMinimum);
+          USBTRACE2("usageMaximum=", desc->usageMaximum);
+          USBTRACE2("reportSize=", desc->reportSize);
+          USBTRACE2("reportCount=", desc->reportCount);
+          USBTRACE2("placeholder=", desc->placeholder);
+          USBTRACE("\r\n");
+        }
+        break;
+      }
+      case 0x90:  // output
+      case 0xB0:  // feature
+      case 0xC0:  // end collection
+        isMainItem = true;
+        break;
+    }
+
+    if (isMainItem) {
+      usage = 0;
+      usageMinimum = 0;
+      usageMaximum = 0;
+    }
+  }
+}
+
 static uint8_t scale_value(uint16_t value,
                            HIDReportUsageDescription const *const description) {
-  uint16_t logicalMinimum = description->logicalMinimum;
-  uint16_t logicalMaximum = description->logicalMaximum;
+  int32_t logicalMinimum = description->logicalMinimum;
+  int32_t logicalMaximum = description->logicalMaximum;
+  int32_t signedValue = value;
   uint32_t scaleFactor;
   uint32_t scaledValue;
 
-  if (logicalMaximum >= logicalMinimum) {
-    scaleFactor = (logicalMaximum - logicalMinimum) + 1;
-    value = value - logicalMinimum;
-  } else {
-    value = logicalMinimum - value;
-    scaleFactor = (logicalMinimum - logicalMaximum) + 1;
+  // no usable range -> use all bits
+  if (logicalMaximum <= logicalMinimum) {
+    logicalMinimum = 0;
+    logicalMaximum = (description->reportSize < 16) ? (1L << description->reportSize) - 1 : UINT16_MAX;
   }
 
-  scaledValue = (((uint32_t)value * UINT8_MAX) + (scaleFactor >> 1)) / scaleFactor;
+  // sign-extend value if range is signed
+  if ((logicalMinimum < 0) && (description->reportSize > 0) && (description->reportSize <= 16) &&
+      (value & (1UL << (description->reportSize - 1)))) {
+    signedValue -= (1L << description->reportSize);
+  }
+
+  if (signedValue < logicalMinimum) signedValue = logicalMinimum;
+  if (signedValue > logicalMaximum) signedValue = logicalMaximum;
+
+  scaleFactor = (logicalMaximum - logicalMinimum) + 1;
+  scaledValue = (((uint32_t)(signedValue - logicalMinimum) * UINT8_MAX) + (scaleFactor >> 1)) /
+                scaleFactor;
 
   return (uint8_t)scaledValue;
 }

@@ -121,7 +121,7 @@ Enter this mode to enable special features. Note that those settings are reset t
 |                       |             | **4**  Keyboard -> Mouse             |         |
 |                       |             | **5**  Mouse    -> Joystick          |         |
 | Swap joy axis 3 and 4 | 2           | **ON** / **OFF**                     | **OFF** |
-| Mouse Emu Speed       | 3           | **1 <= n <= 255**                    | **2**   |
+| Mouse Emu Speed       | 3           | **1 <= n <= 8**                      | **2**   |
 
 #### Key bindings
 
@@ -215,3 +215,4 @@ Release notes
 
 ### Usb => PS/2 & Gameport HAT v1.0
 * Initial version
+

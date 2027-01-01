@@ -1,6 +1,6 @@
 #include "VirtualMouse.h"
 
-inline int16_t add_mouse_delta(int16_t value, int8_t delta) {
+inline int16_t add_mouse_delta(int16_t value, int16_t delta) {
   int16_t result = value + delta;
   if (result > UINT8_MAX) {
     result = UINT8_MAX;
@@ -27,7 +27,7 @@ void VirtualMouse::update_state(MouseState const* const new_state) {
     state.buttons[button] |= new_state->buttons[button];
   }
 
-  state.changed = new_state->changed;
+  state.changed |= new_state->changed;
 }
 
 void VirtualMouse::reset_state() {
